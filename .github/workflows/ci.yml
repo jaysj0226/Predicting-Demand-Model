@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Project checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check notebook syntax and forecast windows
+        run: |
+          python3 -m venv "$RUNNER_TEMP/forecast"
+          "$RUNNER_TEMP/forecast/bin/python" -m pip install --only-binary=:all: numpy==2.3.5
+          "$RUNNER_TEMP/forecast/bin/python" - <<'PY'
+          import ast
+          import json
+          from pathlib import Path
+          import numpy as np
+
+          notebook = json.loads(Path("Predicting_model_one.ipynb").read_text())
+          functions = {}
+          for i, cell in enumerate(notebook["cells"], 1):
+              if cell["cell_type"] != "code":
+                  continue
+              source = "".join(cell["source"])
+              lines = (line for line in source.splitlines() if not line.startswith("!pip "))
+              tree = ast.parse("\n".join(lines), filename=f"cell {i}")
+              for node in tree.body:
+                  if isinstance(node, ast.FunctionDef) and node.name == "create_sequences":
+                      # Run only the windowing function, without loading data or training.
+                      module = ast.Module(body=[node], type_ignores=[])
+                      exec(compile(module, f"cell {i}", "exec"), {"np": np}, functions)
+
+          series = np.arange(14).reshape(-1, 1)
+          windows, targets = functions["create_sequences"](series)
+          np.testing.assert_array_equal(windows, [np.arange(12), np.arange(1, 13)])
+          np.testing.assert_array_equal(targets, [12, 13])
+          PY
