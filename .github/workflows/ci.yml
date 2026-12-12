@@ -16,37 +16,36 @@ jobs:
   checks:
     name: Project checks
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
+    env:
+      MPLBACKEND: Agg
+      TF_NUM_INTRAOP_THREADS: "1"
+      TF_NUM_INTEROP_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check notebook syntax and forecast windows
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: python -m pip install --only-binary=":all:" -r requirements.txt
+      - run: python -m unittest -v
+      - name: Run the notebook on synthetic sales
         run: |
-          python3 -m venv "$RUNNER_TEMP/forecast"
-          "$RUNNER_TEMP/forecast/bin/python" -m pip install --only-binary=:all: numpy==2.3.5
-          "$RUNNER_TEMP/forecast/bin/python" - <<'PY'
-          import ast
+          python - <<'PY'
           import json
           from pathlib import Path
-          import numpy as np
 
           notebook = json.loads(Path("Predicting_model_one.ipynb").read_text())
-          functions = {}
+          scope = {}
           for i, cell in enumerate(notebook["cells"], 1):
-              if cell["cell_type"] != "code":
-                  continue
-              source = "".join(cell["source"])
-              lines = (line for line in source.splitlines() if not line.startswith("!pip "))
-              tree = ast.parse("\n".join(lines), filename=f"cell {i}")
-              for node in tree.body:
-                  if isinstance(node, ast.FunctionDef) and node.name == "create_sequences":
-                      # Run only the windowing function, without loading data or training.
-                      module = ast.Module(body=[node], type_ignores=[])
-                      exec(compile(module, f"cell {i}", "exec"), {"np": np}, functions)
-
-          series = np.arange(14).reshape(-1, 1)
-          windows, targets = functions["create_sequences"](series)
-          np.testing.assert_array_equal(windows, [np.arange(12), np.arange(1, 13)])
-          np.testing.assert_array_equal(targets, [12, 13])
+              if cell["cell_type"] == "code":
+                  assert not cell["outputs"], f"Clear the output of cell {i}"
+                  exec(compile("".join(cell["source"]), f"cell {i}", "exec"), scope)
+          assert scope["workbook"] is None
+          assert scope["scores"].shape == (3, 2)
+          assert scope["future"].shape == (6, 3)
           PY
